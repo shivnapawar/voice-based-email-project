@@ -1,0 +1,321 @@
+import speech_recognition as sr
+import pyttsx3
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+import imaplib
+import email
+import re
+
+
+class VoiceEmailAssistant:
+    def __init__(self):
+        # Text-to-Speech engine setup
+        self.engine = pyttsx3.init()
+        self.engine.setProperty('rate', 150)  # Speech speed
+        self.engine.setProperty('volume', 0.9)  # Volume (0.0 to 1.0)
+        
+        # Speech recognizer
+        self.recognizer = sr.Recognizer()
+        
+        # User credentials
+        self.email_user = None
+        self.email_pass = None
+    
+    def speak(self, text):
+        """Text को speech में convert करता है"""
+        print(f"🔊 {text}")
+        self.engine.say(text)
+        self.engine.runAndWait()
+    
+    def listen(self, max_retries=3):
+        """User की voice input लेता है"""
+        for attempt in range(max_retries):
+            with sr.Microphone() as source:
+                print("🎤 Listening...")
+                self.speak("I'm listening")
+                
+                # Background noise को adjust करें
+                self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                
+                try:
+                    audio = self.recognizer.listen(source, timeout=5, phrase_time_limit=15)
+                    command = self.recognizer.recognize_google(audio).lower()
+                    print(f"✅ आपने कहा: {command}")
+                    return command
+                
+                except sr.WaitTimeoutError:
+                    self.speak("I didn't hear anything. Please try again.")
+                
+                except sr.UnknownValueError:
+                    self.speak(f"Sorry, I couldn't understand. Attempt {attempt + 1} of {max_retries}")
+                
+                except sr.RequestError:
+                    self.speak("Speech recognition service is unavailable. Check your internet connection.")
+                    return None
+        
+        self.speak("Maximum retries reached. Returning to main menu.")
+        return None
+    
+    def parse_email_address(self, spoken_text):
+        """Spoken email को proper format में convert करता है"""
+        replacements = {
+            ' at ': '@',
+            ' dot ': '.',
+            ' underscore ': '_',
+            ' dash ': '-',
+            ' hyphen ': '-',
+            'gmail dot com': '@gmail.com',
+            'yahoo dot com': '@yahoo.com',
+            'outlook dot com': '@outlook.com',
+            'hotmail dot com': '@hotmail.com',
+        }
+        
+        result = spoken_text.lower().strip()
+        for pattern, replacement in replacements.items():
+            result = result.replace(pattern, replacement)
+        
+        # Spaces remove करें
+        result = result.replace(' ', '')
+        return result
+    
+    def validate_email(self, email_addr):
+        """Email address को validate करता है"""
+        pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+        return re.match(pattern, email_addr) is not None
+    
+    def compose_and_send_email(self):
+        """Email compose और send करता है"""
+        self.speak("Say the recipient's email address. For example: john dot smith at gmail dot com")
+        
+        recipient_input = self.listen()
+        if not recipient_input:
+            return
+        
+        recipient = self.parse_email_address(recipient_input)
+        
+        if not self.validate_email(recipient):
+            self.speak(f"Invalid email address: {recipient}")
+            return
+        
+        self.speak(f"Recipient is {recipient}. Now say the subject")
+        
+        subject = self.listen()
+        if not subject:
+            self.speak("No subject provided. Cancelling.")
+            return
+        
+        self.speak("Say the message body")
+        
+        body = self.listen()
+        if not body:
+            self.speak("No message body provided. Cancelling.")
+            return
+        
+        # Confirmation
+        self.speak(f"Ready to send email to {recipient} with subject {subject}. Say yes to confirm or no to cancel")
+        
+        confirm = self.listen()
+        
+        if confirm and ('yes' in confirm or 'send' in confirm or 'भेज' in confirm):
+            self.send_email(recipient, subject, body)
+        else:
+            self.speak("Email cancelled")
+    
+    def send_email(self, recipient, subject, body):
+        """SMTP के through email send करता है"""
+        msg = MIMEMultipart()
+        msg['From'] = self.email_user
+        msg['To'] = recipient
+        msg['Subject'] = subject
+        msg.attach(MIMEText(body, 'plain'))
+        
+        try:
+            self.speak("Sending email. Please wait.")
+            
+            server = smtplib.SMTP('smtp.gmail.com', 587)
+            server.starttls()
+            server.login(self.email_user, self.email_pass)
+            server.sendmail(self.email_user, recipient, msg.as_string())
+            server.quit()
+            
+            self.speak("Email sent successfully!")
+            
+        except smtplib.SMTPAuthenticationError:
+            self.speak("Authentication failed. Please check your email and app password.")
+        
+        except Exception as e:
+            self.speak(f"Failed to send email. Error: {str(e)}")
+    
+    def read_emails(self, num_emails=3):
+        """Inbox से emails read करता है"""
+        try:
+            self.speak("Connecting to your inbox. Please wait.")
+            
+            mail = imaplib.IMAP4_SSL('imap.gmail.com')
+            mail.login(self.email_user, self.email_pass)
+            mail.select('inbox')
+            
+            # Unread emails search करें
+            status, messages = mail.search(None, 'UNSEEN')
+            email_ids = messages[0].split()
+            
+            if not email_ids:
+                self.speak("No unread emails found. Checking all emails.")
+                status, messages = mail.search(None, 'ALL')
+                email_ids = messages[0].split()
+            
+            if not email_ids:
+                self.speak("Your inbox is empty.")
+                mail.logout()
+                return
+            
+            total = len(email_ids)
+            to_read = min(num_emails, total)
+            
+            self.speak(f"You have {total} emails. Reading the latest {to_read}.")
+            
+            # Latest emails read करें
+            for i, email_id in enumerate(email_ids[-to_read:], 1):
+                status, msg_data = mail.fetch(email_id, '(RFC822)')
+                raw_email = msg_data[0][1]
+                email_message = email.message_from_bytes(raw_email)
+                
+                # Email details
+                subject = email_message.get('Subject', 'No Subject')
+                from_addr = email_message.get('From', 'Unknown Sender')
+                
+                # Email number announce करें
+                self.speak(f"Email {i} of {to_read}.")
+                self.speak(f"From: {from_addr}")
+                self.speak(f"Subject: {subject}")
+                
+                # Body extract करें
+                body = self.extract_email_body(email_message)
+                
+                # Long emails truncate करें
+                if len(body) > 500:
+                    body = body[:500] + "... Message truncated."
+                
+                self.speak(f"Message: {body}")
+                
+                if i < to_read:
+                    self.speak("Next email.")
+            
+            mail.logout()
+            self.speak("Finished reading emails.")
+            
+        except imaplib.IMAP4.error:
+            self.speak("Authentication failed. Check your credentials.")
+        
+        except Exception as e:
+            self.speak(f"Failed to read emails. Error: {str(e)}")
+    
+    def extract_email_body(self, email_message):
+        """Email body extract करता है"""
+        body = ""
+        
+        if email_message.is_multipart():
+            for part in email_message.walk():
+                if part.get_content_type() == 'text/plain':
+                    try:
+                        body = part.get_payload(decode=True).decode('utf-8', errors='ignore')
+                        break
+                    except:
+                        body = "Unable to decode message"
+        else:
+            try:
+                body = email_message.get_payload(decode=True).decode('utf-8', errors='ignore')
+            except:
+                body = "Unable to decode message"
+        
+        return body.strip()
+    
+    def setup_credentials(self):
+        """User credentials setup करता है"""
+        self.speak("Welcome to Voice Email Assistant for blind users. This application is fully voice controlled.")
+        
+        self.speak("Please say your email address. For example: john dot smith at gmail dot com")
+        
+        email_input = self.listen()
+        if not email_input:
+            self.speak("Failed to get email address. Exiting.")
+            return False
+        
+        self.email_user = self.parse_email_address(email_input)
+        
+        if not self.validate_email(self.email_user):
+            self.speak(f"Invalid email address: {self.email_user}. Please restart.")
+            return False
+        
+        self.speak(f"Email confirmed as {self.email_user}")
+        
+        self.speak("Now say your Gmail app password. Note: This will be spoken aloud for confirmation. Make sure you are in a private location. Say each character clearly with spaces.")
+        
+        password_input = self.listen()
+        if not password_input:
+            self.speak("Failed to get password. Exiting.")
+            return False
+        
+        # Spaces remove करें password से
+        self.email_pass = password_input.replace(' ', '')
+        
+        self.speak("Credentials saved. Setup complete.")
+        return True
+    
+    def run(self):
+        """Main application loop"""
+        if not self.setup_credentials():
+            return
+        
+        self.speak("You can now use the following commands:")
+        self.speak("Say 'compose' or 'send' to write an email")
+        self.speak("Say 'read' or 'check' to read your emails")
+        self.speak("Say 'exit' or 'quit' to close the application")
+        
+        while True:
+            self.speak("What would you like to do?")
+            
+            command = self.listen()
+            
+            if not command:
+                continue
+            
+            # Compose email
+            if any(word in command for word in ['compose', 'send', 'write', 'भेज', 'लिख']):
+                self.compose_and_send_email()
+            
+            # Read emails
+            elif any(word in command for word in ['read', 'check', 'inbox', 'पढ़', 'देख']):
+                self.speak("How many emails should I read? Say a number or say all")
+                num_input = self.listen()
+                
+                num_emails = 3  # Default
+                if num_input:
+                    if 'all' in num_input:
+                        num_emails = 10
+                    else:
+                        # Number extract करें
+                        numbers = re.findall(r'\d+', num_input)
+                        if numbers:
+                            num_emails = min(int(numbers[0]), 10)
+                
+                self.read_emails(num_emails)
+            
+            # Exit
+            elif any(word in command for word in ['exit', 'quit', 'close', 'band', 'बंद']):
+                self.speak("Thank you for using Voice Email Assistant. Goodbye!")
+                break
+            
+            # Help
+            elif any(word in command for word in ['help', 'मदद']):
+                self.speak("Available commands are: compose, read, and exit")
+            
+            else:
+                self.speak("I didn't understand that command. Say compose, read, help, or exit")
+
+
+# Program start
+if __name__ == "__main__":
+    assistant = VoiceEmailAssistant()
+    assistant.run()
